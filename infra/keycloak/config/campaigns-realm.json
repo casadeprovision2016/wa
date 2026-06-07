@@ -1,0 +1,188 @@
+{
+  "realm": "campaigns",
+  "displayName": "SaaS Campaigns",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "editUsernameAllowed": false,
+  "verifyEmail": true,
+  "smtpServer": {
+    "host": "mailpit",
+    "port": "1025",
+    "from": "noreply@campaigns.local",
+    "fromDisplayName": "SaaS Campaigns",
+    "replyTo": "support@campaigns.local",
+    "replyToDisplayName": "SaaS Campaigns Support",
+    "ssl": "false",
+    "starttls": "false",
+    "auth": "false"
+  },
+  "bruteForceProtected": true,
+  "failureFactor": 5,
+  "maxDeltaTimeSeconds": 43200,
+  "waitIncrementSeconds": 60,
+  "defaultSignatureAlgorithm": "RS256",
+  "revokeRefreshToken": true,
+  "refreshTokenMaxReuse": 0,
+  "accessTokenLifespan": 300,
+  "accessTokenLifespanForImplicitFlow": 900,
+  "ssoSessionMaxLifespan": 36000,
+  "ssoSessionIdleTimeout": 1800,
+  "offlineSessionMaxLifespan": 5184000,
+  "roles": {
+    "realm": [
+      {
+        "name": "user",
+        "description": "Regular user",
+        "composite": false,
+        "clientRole": false,
+        "containerId": "campaigns"
+      },
+      {
+        "name": "admin",
+        "description": "Administrator",
+        "composite": false,
+        "clientRole": false,
+        "containerId": "campaigns"
+      },
+      {
+        "name": "offline_access",
+        "description": "Offline access",
+        "composite": false,
+        "clientRole": false,
+        "containerId": "campaigns"
+      },
+      {
+        "name": "uma_authorization",
+        "description": "UMA authorization",
+        "composite": false,
+        "clientRole": false,
+        "containerId": "campaigns"
+      }
+    ],
+    "client": {
+      "campaigns-backend": [
+        {
+          "name": "service-account",
+          "description": "Service account role",
+          "composite": false,
+          "clientRole": true,
+          "containerId": "campaigns-backend"
+        }
+      ]
+    }
+  },
+  "clients": [
+    {
+      "clientId": "campaigns-backend",
+      "name": "Campaigns Backend API",
+      "description": "Confidential OIDC client for the FastAPI backend service",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "bearerOnly": false,
+      "consentRequired": false,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": true,
+      "authorizationServicesEnabled": false,
+      "clientAuthenticatorType": "client-secret",
+      "fullScopeAllowed": false,
+      "optionalClientScopes": [],
+      "defaultClientScopes": ["web-origins", "roles", "profile", "email"],
+      "attributes": {
+        "post.logout.redirect.uris": "+"
+      }
+    },
+    {
+      "clientId": "campaigns-frontend",
+      "name": "Campaigns Frontend SPA",
+      "description": "Public OIDC client for the Next.js frontend",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "bearerOnly": false,
+      "consentRequired": false,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "clientAuthenticatorType": "client-secret",
+      "fullScopeAllowed": false,
+      "redirectUris": [
+        "https://app.localhost/*",
+        "http://localhost:3000/*"
+      ],
+      "webOrigins": [
+        "https://app.localhost",
+        "http://localhost:3000"
+      ],
+      "optionalClientScopes": [],
+      "defaultClientScopes": ["web-origins", "roles", "profile", "email"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://app.localhost/*"
+      }
+    },
+    {
+      "clientId": "account",
+      "name": "Account Console",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "bearerOnly": false,
+      "standardFlowEnabled": true,
+      "fullScopeAllowed": false,
+      "baseUrl": "/realms/campaigns/account/",
+      "redirectUris": ["/realms/campaigns/account/*"],
+      "defaultClientScopes": [],
+      "optionalClientScopes": []
+    },
+    {
+      "clientId": "account-console",
+      "name": "Account Console (public)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "bearerOnly": false,
+      "standardFlowEnabled": true,
+      "fullScopeAllowed": false,
+      "baseUrl": "/realms/campaigns/account/",
+      "redirectUris": ["/realms/campaigns/account/*"],
+      "defaultClientScopes": [],
+      "optionalClientScopes": []
+    }
+  ],
+  "scopeMappings": [
+    {
+      "client": "account",
+      "roles": ["manage-account", "manage-account-links", "view-profile"]
+    }
+  ],
+  "clientScopeMappings": {
+    "account": [
+      {
+        "client": "campaigns-frontend",
+        "roles": ["view-profile"]
+      }
+    ]
+  },
+  "users": [
+    {
+      "username": "service-account-campaigns-backend",
+      "serviceAccountClientId": "campaigns-backend",
+      "enabled": true,
+      "emailVerified": true,
+      "clientRoles": {
+        "realm-management": ["manage-users", "view-users", "query-users"]
+      }
+    }
+  ],
+  "internationalizationEnabled": true,
+  "supportedLocales": ["en", "pt-BR"],
+  "defaultLocale": "pt-BR"
+}

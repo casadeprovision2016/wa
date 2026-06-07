@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install poetry
+          cd apps/api && poetry install
+      - name: Run checks
+        run: |
+          cd apps/api && poetry run ruff check .
+          cd apps/api && poetry run pytest
+
+  frontend:
+    name: Frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install and Build
+        run: |
+          cd apps/app
+          bun install
+          bun run lint
+          bun run build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+          NEXT_PUBLIC_OIDC_ISSUER: https://auth.localhost/realms/campaigns
+          NEXT_PUBLIC_OIDC_CLIENT_ID: campaigns-frontend

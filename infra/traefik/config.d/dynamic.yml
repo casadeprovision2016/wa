@@ -1,0 +1,382 @@
+# =============================================================================
+# traefik/config.d/dynamic.yml — Configuração Dinâmica (recarregada em runtime)
+# Middlewares, TLS options, rate-limits, circuit breaker, retry, auth.
+# =============================================================================
+
+# ── TLS ───────────────────────────────────────────────────────────────────────
+tls:
+  certificates:
+    - certFile: /etc/traefik/certs/localhost.crt
+      keyFile: /etc/traefik/certs/localhost.key
+  options:
+    modern:
+      minVersion: VersionTLS13
+      sniStrict: true
+    intermediate:
+      minVersion: VersionTLS12
+      cipherSuites:
+        - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+
+# ── Middlewares ───────────────────────────────────────────────────────────────
+http:
+  middlewares:
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # SEGURANÇA
+    # ═════════════════════════════════════════════════════════════════════════
+
+    security-headers:
+      headers:
+        stsSeconds: 63072000
+        stsIncludeSubdomains: true
+        stsPreload: true
+        forceSTSHeader: true
+        contentTypeNosniff: true
+        browserXssFilter: true
+        frameDeny: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+        permissionsPolicy: "camera=(), microphone=(), geolocation=(), payment=()"
+        customResponseHeaders:
+          X-Powered-By: ""
+          Server: ""
+        contentSecurityPolicy: >-
+          default-src 'self';
+          script-src 'self' 'nonce-{nonce}' 'strict-dynamic';
+          style-src 'self' 'unsafe-inline';
+          img-src 'self' data: https:;
+          font-src 'self';
+          connect-src 'self' https:;
+          frame-ancestors 'none';
+          base-uri 'self';
+          form-action 'self'
+
+    cors-headers:
+      headers:
+        accessControlAllowOriginList:
+          - "https://app.localhost"
+          - "https://api.localhost"
+        accessControlAllowMethods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - PATCH
+          - OPTIONS
+        accessControlAllowHeaders:
+          - Content-Type
+          - Authorization
+          - X-Requested-With
+          - X-CSRF-Token
+        accessControlAllowCredentials: true
+        accessControlMaxAge: 86400
+        accessControlExposeHeaders:
+          - X-Request-Id
+          - X-Trace-Id
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # RATE LIMITING
+    # ═════════════════════════════════════════════════════════════════════════
+
+    rate-limit-api:
+      rateLimit:
+        average: 100
+        burst: 50
+        period: 1s
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    rate-limit-auth:
+      rateLimit:
+        average: 20
+        burst: 10
+        period: 1s
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    rate-limit-webhooks:
+      rateLimit:
+        average: 500
+        burst: 200
+        period: 1s
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    rate-limit-global:
+      rateLimit:
+        average: 1000
+        burst: 500
+        period: 1s
+        sourceCriterion:
+          requestHeaderName: X-Forwarded-For
+
+    # Rate limiting específico para endpoints OIDC do Keycloak
+    rate-limit-token:
+      rateLimit:
+        average: 5
+        burst: 3
+        period: 1s
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    rate-limit-userinfo:
+      rateLimit:
+        average: 20
+        burst: 10
+        period: 1s
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    rate-limit-logout:
+      rateLimit:
+        average: 10
+        burst: 5
+        period: 1s
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    # Rate-limit dedicado para login com email/senha (Direct Access Grant).
+    # Mantém a UX responsiva mas torna brute-force caro: 5 req/min/IP, burst 2.
+    # Aplicado via router `api-auth-login` antes da chain principal.
+    rate-limit-auth-login:
+      rateLimit:
+        average: 5
+        period: 1m
+        burst: 2
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    # Rate-limit para register e forgot-password: 3 req/min/IP, burst 1.
+    # Mais agressivo porque não há sessão válida para identificar o usuário.
+    rate-limit-auth-write:
+      rateLimit:
+        average: 3
+        period: 1m
+        burst: 1
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    rate-limit-forwardauth:
+      rateLimit:
+        average: 200
+        burst: 100
+        period: 1s
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    in-flight-limit:
+      inFlightReq:
+        amount: 200
+        sourceCriterion:
+          ipStrategy:
+            depth: 1
+
+    # Rate limit distribuído via Redis (para cluster multi-instância)
+    # Requer: plugin Traefik "distributedRateLimit" declarado em traefik.yml:
+    #   experimental:
+    #     plugins:
+    #       distributedRateLimit:
+    #         moduleName: github.com/traefik/plugin-distributed-rate-limit
+    #         version: v0.4.0
+    # Também requer variável REDIS_PASSWORD no ambiente do Traefik.
+    #distributed-rate-limit:
+    #  plugin:
+    #    distributedRateLimit:
+    #      limit: 100
+    #      burst: 200
+    #      period: 1s
+    #      denyOnError: false
+    #      responseHeaders: true
+    #      sourceCriterion:
+    #        ipStrategy:
+    #          excludedIPs:
+    #            - 10.0.0.0/8
+    #      store:
+    #        redis:
+    #          endpoints:
+    #            - redis:6379
+    #          password: ${REDIS_PASSWORD}
+    #          timeout: 500ms
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # CIRCUIT BREAKER & RETRY
+    # ═════════════════════════════════════════════════════════════════════════
+
+    circuit-breaker-api:
+      circuitBreaker:
+        expression: "NetworkErrorRatio() > 0.5 || LatencyAtQuantileMS(50.0) > 500"
+        checkPeriod: 10s
+        fallbackDuration: 30s
+        recoveryDuration: 10s
+
+    retry-on-error:
+      retry:
+        attempts: 3
+        initialInterval: 100ms
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # AUTENTICAÇÃO
+    # ═════════════════════════════════════════════════════════════════════════
+
+    dashboard-auth:
+      basicAuth:
+        users:
+          - "admin:$apr1$SL227h0F$Lit5132i4Kc2FK9.MVVES/"
+
+    # Forward Auth: valida tokens contra o backend (que consulta Keycloak)
+    oidc-auth:
+      forwardAuth:
+        address: "http://backend:8000/auth/validate"
+        trustForwardHeader: true
+        maxResponseBodySize: 1048576
+        authResponseHeaders:
+          - X-Auth-User
+          - X-Auth-Roles
+          - X-Auth-Email
+          - X-Auth-Sub
+          - X-Auth-Client
+        authRequestHeaders:
+          - Authorization
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # COMPRESSÃO
+    # ═════════════════════════════════════════════════════════════════════════
+
+    spa-compress:
+      compress:
+        minResponseBodyBytes: 1024
+        includedContentTypes:
+          - text/html
+          - text/css
+          - application/javascript
+          - application/json
+          - image/svg+xml
+
+    api-compress:
+      compress:
+        excludedContentTypes:
+          - text/event-stream
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # ACL DE IP
+    # ═════════════════════════════════════════════════════════════════════════
+
+    internal-whitelist:
+      ipAllowList:
+        sourceRange:
+          - 127.0.0.1/32
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+
+    admin-whitelist:
+      ipAllowList:
+        sourceRange:
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # REDIRECIONAMENTO & REWRITE
+    # ═════════════════════════════════════════════════════════════════════════
+
+    strip-api-prefix:
+      stripPrefix:
+        prefixes:
+          - "/api/v1"
+
+    strip-api-v2:
+      stripPrefix:
+        prefixes:
+          - "/api/v2"
+        forceSlash: false
+
+    add-api-prefix:
+      addPrefix:
+        prefix: "/api"
+
+    redirect-www:
+      redirectRegex:
+        regex: "^https://www\\.(.+)"
+        replacement: "https://$1"
+        permanent: true
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # ERROR PAGES
+    # ═════════════════════════════════════════════════════════════════════════
+
+    error-pages:
+      errors:
+        status:
+          - "404"
+          - "500-599"
+        service: error-service@file
+        query: "/errors/{status}.html"
+
+    # ═════════════════════════════════════════════════════════════════════════
+    # CHAINS (composição de middlewares)
+    # ═════════════════════════════════════════════════════════════════════════
+
+    # Chain para rotas públicas da API (health, discovery)
+    api-public-chain:
+      chain:
+        middlewares:
+          - security-headers
+          - cors-headers
+          - rate-limit-api
+          - api-compress
+
+    # Chain para rotas protegidas da API (requer JWT válido)
+    oidc-protected-chain:
+      chain:
+        middlewares:
+          - security-headers
+          - cors-headers
+          - rate-limit-forwardauth
+          - oidc-auth
+          - circuit-breaker-api
+          - retry-on-error
+          - in-flight-limit
+          - api-compress
+
+    # Chain para webhooks (sem auth, rate limit alto)
+    webhook-chain:
+      chain:
+        middlewares:
+          - security-headers
+          - rate-limit-webhooks
+          - api-compress
+
+    # Chain para o próprio Keycloak (proteção brute-force)
+    keycloak-auth-chain:
+      chain:
+        middlewares:
+          - security-headers
+          - cors-headers
+          - rate-limit-auth
+          - rate-limit-token
+          - circuit-breaker-api
+          - retry-on-error
+
+  # ── Serviços auxiliares (definidos via File Provider) ─────────────────────────
+  services:
+    error-service:
+      loadBalancer:
+        servers:
+          - url: "http://whoami:80"
+        healthCheck:
+          path: /health
+          interval: 30s
+          timeout: 3s

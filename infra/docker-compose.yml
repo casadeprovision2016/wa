@@ -1,0 +1,537 @@
+# =============================================================================
+# docker-compose.yml — SaaS Campaigns Platform
+# Traefik v3.7 | Keycloak v26.6 | Python 3.12 | PostgreSQL 14 | React 19
+# =============================================================================
+#
+# REDES INTERNAS:
+#   traefik-public  → única rede exposta ao Traefik (edge). Somente serviços
+#                     que precisam de rota pública ficam nela.
+#   backend-net     → comunicação interna entre backend, Redis, DBs e Keycloak.
+#                     Isolada do Traefik.
+#   keycloak-net    → banco do Keycloak totalmente isolado. Somente o
+#                     postgres-keycloak e o keycloak compartilham esta rede.
+#
+# SECRETS: veja infra/secrets/ — gerados via scripts/init-secrets.sh.
+# =============================================================================
+
+name: ${COMPOSE_PROJECT_NAME:-saas-campaigns}
+
+# ── Volumes persistentes ──────────────────────────────────────────────────────
+volumes:
+  postgres_app_data:
+    driver: local
+  postgres_kc_data:
+    driver: local
+  redis_data:
+    driver: local
+  traefik_acme:
+    driver: local
+  mailpit_data:
+    driver: local
+
+# ── Redes ─────────────────────────────────────────────────────────────────────
+networks:
+  traefik-public:
+    name: ${COMPOSE_PROJECT_NAME}_traefik-public
+    driver: bridge
+
+  backend-net:
+    name: ${COMPOSE_PROJECT_NAME}_backend-net
+    driver: bridge
+    internal: true
+
+  keycloak-net:
+    name: ${COMPOSE_PROJECT_NAME}_keycloak-net
+    driver: bridge
+    internal: true
+
+# ── Docker Secrets ────────────────────────────────────────────────────────────
+# Arquivos em ./secrets/*.txt são montados em /run/secrets/<name> nos containers.
+# Variáveis *_FILE são lidas via helper ou apps que suportam File envs.
+secrets:
+  app_db_password:
+    file: ./secrets/app_db_password.txt
+  kc_db_password:
+    file: ./secrets/kc_db_password.txt
+  kc_admin_password:
+    file: ./secrets/kc_admin_password.txt
+  kc_client_secret:
+    file: ./secrets/kc_client_secret.txt
+  backend_secret_key:
+    file: ./secrets/backend_secret_key.txt
+  redis_password:
+    file: ./secrets/redis_password.txt
+  meta_app_secret:
+    file: ./secrets/meta_app_secret.txt
+  meta_verify_token:
+    file: ./secrets/meta_verify_token.txt
+  meta_whatsapp_token:
+    file: ./secrets/meta_whatsapp_token.txt
+  telegram_bot_token:
+    file: ./secrets/telegram_bot_token.txt
+  telegram_webhook_secret:
+    file: ./secrets/telegram_webhook_secret.txt
+  wa_unofficial_token:
+    file: ./secrets/wa_unofficial_token.txt
+  oauth_state_secret:
+    file: ./secrets/oauth_state_secret.txt
+
+# =============================================================================
+# SERVIÇOS
+# =============================================================================
+services:
+
+  # ── 1. TRAEFIK v3.7 ─────────────────────────────────────────────────────
+  traefik:
+    image: traefik:v3.7@sha256:fcdef599e6259359833dd2e1d49f9e964f66825d69bd3dd468f51102ce013d03
+    container_name: ${COMPOSE_PROJECT_NAME}_traefik
+    restart: unless-stopped
+    networks:
+      traefik-public:
+        aliases:
+          - ${AUTH_HOST}
+          - ${API_HOST}
+          - ${APP_HOST}
+      backend-net:
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/config.d:/etc/traefik/config.d:ro
+      - ./traefik/certs:/etc/traefik/certs:ro
+      - traefik_acme:/acme
+    environment:
+      TRAEFIK_ACME_EMAIL: ${TRAEFIK_ACME_EMAIL}
+      TRAEFIK_PROVIDERS_DOCKER_NETWORK: ${COMPOSE_PROJECT_NAME:-saas-campaigns}_traefik-public
+      REDIS_PASSWORD_FILE: /run/secrets/redis_password
+    secrets:
+      - redis_password
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.traefik-dashboard.rule=Host(`traefik.${BASE_DOMAIN}`)"
+      - "traefik.http.routers.traefik-dashboard.entrypoints=websecure"
+      - "traefik.http.routers.traefik-dashboard.tls=true"
+      - "traefik.http.routers.traefik-dashboard.service=api@internal"
+      - "traefik.http.routers.traefik-dashboard.middlewares=dashboard-auth@file,internal-whitelist@file"
+      - "traefik.http.routers.traefik-dashboard.tls.options=modern@file"
+
+  # ── 2. KEYCLOAK v26.6 — IAM / SSO (imagem customizada otimizada) ─────────
+  keycloak:
+    build:
+      context: ./keycloak
+      dockerfile: Dockerfile
+    image: ${COMPOSE_PROJECT_NAME}_keycloak:26.6.3
+    container_name: ${COMPOSE_PROJECT_NAME}_keycloak
+    restart: unless-stopped
+    command:
+      - start
+      - --optimized
+      - --import-realm
+      - --cache=local
+    entrypoint:
+      - sh
+      - -c
+      - "set -a; [ -f /run/secrets/kc_db_password ] && export KC_DB_PASSWORD=\"$$(tr -d '\\n' < /run/secrets/kc_db_password)\"; [ -f /run/secrets/kc_admin_password ] && export KC_BOOTSTRAP_ADMIN_PASSWORD=\"$$(tr -d '\\n' < /run/secrets/kc_admin_password)\"; set +a; exec /opt/keycloak/bin/kc.sh start --optimized --import-realm --cache=local"
+    networks:
+      - traefik-public
+      - backend-net
+      - keycloak-net
+    expose:
+      - "8080"
+      - "9000"
+    mem_limit: 2g
+    mem_reservation: 1g
+    cpus: "1.5"
+    environment:
+      # ── Database (runtime) — secrets via _FILE env vars ────────────────
+      KC_DB_URL: jdbc:postgresql://${KC_DB_HOST:-postgres-keycloak}:${KC_DB_PORT:-5432}/${KC_DB_NAME}
+      KC_DB_USERNAME: ${KC_DB_USER}
+      # ── Hostname (runtime) ───────────────────────────────────────────────
+      KC_HOSTNAME: https://${AUTH_HOST}
+      KC_HOSTNAME_ADMIN: https://${AUTH_HOST}
+      # ── Admin bootstrap (runtime) ────────────────────────────────────────
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_ADMIN_USER}
+      # ── Proxy (trusted) ──────────────────────────────────────────────────
+      KC_PROXY_TRUSTED_ADDRESSES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+      # ── Logging ──────────────────────────────────────────────────────────
+      KC_LOG_LEVEL: ${LOG_LEVEL:-info}
+      # ── Graceful shutdown ────────────────────────────────────────────────
+      KC_SHUTDOWN_DELAY: 16s
+      KC_SHUTDOWN_TIMEOUT: 30s
+      # ── JVM Heap (Infinispan cache) ───────────────────────────────────────
+      JAVA_OPTS_KC_HEAP: "-Xms1g -Xmx1g -XX:MetaspaceSize=256m -XX:MaxMetaspaceSize=256m"
+    secrets:
+      - kc_db_password
+      - kc_admin_password
+    volumes:
+      - ./keycloak/config:/opt/keycloak/data/import:ro
+    depends_on:
+      postgres-keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/9000; echo -ne \"GET /health/ready HTTP/1.0\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n\" >&3; head -1 <&3 | grep -q 200; exec 3>&-'"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # Keycloak inicializa o schema (~6s) e importa o realm campaigns (~22s)
+      # antes de /health/ready retornar 200 — bootstrap total ~30s. 60s dá
+      # margem para hardware mais lento sem flakiness.
+      start_period: 60s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${COMPOSE_PROJECT_NAME:-saas-campaigns}_traefik-public"
+      - "traefik.http.routers.keycloak.rule=Host(`${AUTH_HOST}`)"
+      - "traefik.http.routers.keycloak.entrypoints=websecure"
+      - "traefik.http.routers.keycloak.tls=true"
+      - "traefik.http.services.keycloak.loadbalancer.server.port=8080"
+      - "traefik.http.routers.keycloak.middlewares=keycloak-auth-chain@file"
+
+  # ── 2b. MAILPIT — SMTP capture (dev only) ─────────────────────────────────
+  # Captura e-mails transacionais (verify-email, reset-password, execute-actions)
+  # enviados pelo Keycloak. UI em https://mail.localhost — sem credenciais em dev.
+  mailpit:
+    image: axllent/mailpit:latest@sha256:3bd7c2f2696deb35a4780d152b404dceec99cb041b942c0877b3b22384714f85
+    container_name: ${COMPOSE_PROJECT_NAME}_mailpit
+    restart: unless-stopped
+    networks:
+      - traefik-public
+      - backend-net
+    expose:
+      - "1025"   # SMTP (Keycloak → mailpit)
+      - "8025"   # Web UI (Traefik → mailpit)
+    mem_limit: 256m
+    mem_reservation: 64m
+    environment:
+      MP_MAX_MESSAGES: 5000
+      MP_SMTP_AUTH_ACCEPT_ANY: 1
+      MP_SMTP_AUTH_ALLOW_INSECURE: 1
+      MP_DATABASE: /data/mailpit.db
+    volumes:
+      - mailpit_data:/data
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${COMPOSE_PROJECT_NAME:-saas-campaigns}_traefik-public"
+      - "traefik.http.services.mailpit.loadbalancer.server.port=8025"
+      - "traefik.http.routers.mailpit.rule=Host(`mail.${BASE_DOMAIN}`)"
+      - "traefik.http.routers.mailpit.entrypoints=websecure"
+      - "traefik.http.routers.mailpit.tls=true"
+
+  # ── 3. POSTGRESQL 14 — Banco da Aplicação ────────────────────────────────
+  postgres-app:
+    image: postgres:14-alpine@sha256:6765739f422606933bc2aece3a2288e40e491488fd7e7c14e3323dfeefb10e38
+    container_name: ${COMPOSE_PROJECT_NAME}_postgres_app
+    restart: unless-stopped
+    networks:
+      - backend-net
+    expose:
+      - "5432"
+    environment:
+      POSTGRES_DB: ${APP_DB_NAME}
+      POSTGRES_USER: ${APP_DB_USER}
+      POSTGRES_PASSWORD_FILE: /run/secrets/app_db_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - app_db_password
+    volumes:
+      - postgres_app_data:/var/lib/postgresql/data
+      - ./scripts/postgres-app-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${APP_DB_USER} -d ${APP_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ── 4. POSTGRESQL 14 — Banco Isolado do Keycloak ─────────────────────────
+  postgres-keycloak:
+    image: postgres:14-alpine@sha256:6765739f422606933bc2aece3a2288e40e491488fd7e7c14e3323dfeefb10e38
+    container_name: ${COMPOSE_PROJECT_NAME}_postgres_keycloak
+    restart: unless-stopped
+    networks:
+      - keycloak-net
+    expose:
+      - "5432"
+    environment:
+      POSTGRES_DB: ${KC_DB_NAME}
+      POSTGRES_USER: ${KC_DB_USER}
+      POSTGRES_PASSWORD_FILE: /run/secrets/kc_db_password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    secrets:
+      - kc_db_password
+    volumes:
+      - postgres_kc_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${KC_DB_USER} -d ${KC_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ── 5. REDIS 8 — Filas de Campanhas, Cache e Pub/Sub ─────────────────────
+  redis:
+    image: redis:8.6-alpine@sha256:d103b9cd0b54b98b2c38e2b19220ee7adfe4b0fb22c406baa75f321179da2f00
+    container_name: ${COMPOSE_PROJECT_NAME}_redis
+    restart: unless-stopped
+    networks:
+      - backend-net
+    expose:
+      - "6379"
+    secrets:
+      - redis_password
+    environment:
+      REDIS_PASSWORD_FILE: /run/secrets/redis_password
+    command:
+      - sh
+      - -c
+      - "exec redis-server --requirepass \"$$(cat /run/secrets/redis_password)\" --appendonly yes --appendfsync everysec --maxmemory ${REDIS_MAXMEMORY:-1gb} --maxmemory-policy allkeys-lru"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "sh", "-c", "REDISCLI_AUTH=$$(cat /run/secrets/redis_password) redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── 6. BACKEND PYTHON 3.12 — API + Workers + Webhooks ────────────────────
+  backend:
+    build:
+      context: ../apps/api
+      dockerfile: Dockerfile
+      target: production
+    container_name: ${COMPOSE_PROJECT_NAME}_backend
+    restart: unless-stopped
+    networks:
+      - traefik-public
+      - backend-net
+    expose:
+      - "8000"
+    secrets:
+      - app_db_password
+      - kc_client_secret
+      - backend_secret_key
+      - redis_password
+      - meta_app_secret
+      - meta_verify_token
+      - meta_whatsapp_token
+      - telegram_bot_token
+      - telegram_webhook_secret
+      - wa_unofficial_token
+      - oauth_state_secret
+    volumes:
+      # Cert self-signed *.localhost — usado para validar o TLS do Keycloak
+      # via Traefik quando o backend busca o JWKS no OIDC discovery.
+      - ./traefik/certs/localhost.crt:/etc/ssl/certs/keycloak-ca.crt:ro
+    environment:
+      # ── App ──────────────────────────────────────────────────────────────
+      SECRET_KEY_FILE: /run/secrets/backend_secret_key
+      ENV: ${BACKEND_ENV:-production}
+      # ── DB ───────────────────────────────────────────────────────────────
+      APP_DB_USER: ${APP_DB_USER}
+      APP_DB_HOST: ${APP_DB_HOST:-postgres-app}
+      APP_DB_PORT: ${APP_DB_PORT:-5432}
+      APP_DB_NAME: ${APP_DB_NAME}
+      # ── OIDC ─────────────────────────────────────────────────────────────
+      OIDC_ISSUER_URL: ${OIDC_ISSUER_URL}
+      KEYCLOAK_CLIENT_ID: ${KC_CLIENT_ID}
+      KEYCLOAK_CLIENT_SECRET_FILE: /run/secrets/kc_client_secret
+      OIDC_SSL_CA_FILE: ${OIDC_SSL_CA_FILE:-/etc/ssl/certs/keycloak-ca.crt}
+      OIDC_INSECURE_SKIP_VERIFY: ${OIDC_INSECURE_SKIP_VERIFY:-false}
+      # ── CORS ─────────────────────────────────────────────────────────────
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS}
+      # ── Meta / WhatsApp ──────────────────────────────────────────────────
+      META_APP_ID: ${META_APP_ID}
+      META_APP_SECRET_FILE: /run/secrets/meta_app_secret
+      META_VERIFY_TOKEN_FILE: /run/secrets/meta_verify_token
+      META_WHATSAPP_PHONE_NUMBER_ID: ${META_WHATSAPP_PHONE_NUMBER_ID}
+      META_WHATSAPP_ACCESS_TOKEN_FILE: /run/secrets/meta_whatsapp_token
+      # ── Telegram ─────────────────────────────────────────────────────────
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram_bot_token
+      TELEGRAM_WEBHOOK_SECRET_FILE: /run/secrets/telegram_webhook_secret
+      # ── WA Unofficial ────────────────────────────────────────────────────
+      WA_UNOFFICIAL_MAX_INSTANCES: ${WA_UNOFFICIAL_MAX_INSTANCES:-10}
+      WA_UNOFFICIAL_API_TOKEN_FILE: /run/secrets/wa_unofficial_token
+      # ── OAuth state (assinatura HMAC do parâmetro `state` em flows OIDC) ─
+      OAUTH_STATE_SECRET_FILE: /run/secrets/oauth_state_secret
+      OAUTH_STATE_TTL_SECONDS: ${OAUTH_STATE_TTL_SECONDS:-300}
+      # ── Keycloak internal ────────────────────────────────────────────────
+      KC_INTERNAL_URL: ${KC_INTERNAL_URL}
+      # ── Observability (Item 4) ───────────────────────────────────────────
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT}
+      OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME}
+      OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-otlp}
+      TRACING_ENABLED: ${TRACING_ENABLED:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    depends_on:
+      postgres-app:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${COMPOSE_PROJECT_NAME:-saas-campaigns}_traefik-public"
+      # ── Service ──────────────────────────────────────────────────────────
+      - "traefik.http.services.backend.loadbalancer.server.port=8000"
+      - "traefik.http.services.backend.loadbalancer.healthcheck.path=/health"
+      - "traefik.http.services.backend.loadbalancer.healthcheck.interval=15s"
+      - "traefik.http.services.backend.loadbalancer.healthcheck.timeout=5s"
+      - "traefik.http.services.backend.loadbalancer.passhostheader=true"
+      # ── API REST ─────────────────────────────────────────────────────────
+      - "traefik.http.routers.backend-api.rule=Host(`${API_HOST}`) && PathPrefix(`/api`)"
+      - "traefik.http.routers.backend-api.entrypoints=websecure"
+      - "traefik.http.routers.backend-api.tls=true"
+      - "traefik.http.routers.backend-api.tls.options=modern@file"
+      - "traefik.http.routers.backend-api.service=backend"
+      - "traefik.http.routers.backend-api.priority=50"
+      - "traefik.http.routers.backend-api.middlewares=oidc-protected-chain@file"
+      # ── Webhooks (Meta, Telegram) ────────────────────────────────────────
+      - "traefik.http.routers.backend-webhooks.rule=Host(`${API_HOST}`) && PathPrefix(`/webhooks/`)"
+      - "traefik.http.routers.backend-webhooks.entrypoints=websecure"
+      - "traefik.http.routers.backend-webhooks.tls=true"
+      - "traefik.http.routers.backend-webhooks.tls.options=modern@file"
+      - "traefik.http.routers.backend-webhooks.service=backend"
+      - "traefik.http.routers.backend-webhooks.priority=100"
+      - "traefik.http.routers.backend-webhooks.middlewares=webhook-chain@file"
+      # ── Health (público, sem auth) ───────────────────────────────────────
+      - "traefik.http.routers.backend-health.rule=Host(`${API_HOST}`) && Path(`/health`)"
+      - "traefik.http.routers.backend-health.entrypoints=websecure"
+      - "traefik.http.routers.backend-health.tls=true"
+      - "traefik.http.routers.backend-health.tls.options=modern@file"
+      - "traefik.http.routers.backend-health.service=backend"
+      - "traefik.http.routers.backend-health.priority=10"
+      - "traefik.http.routers.backend-health.middlewares=rate-limit-api@file"
+
+  # ── 7. WORKER DE CAMPANHAS (Celery) ──────────────────────────────────────
+  campaign-worker:
+    build:
+      context: ../apps/api
+      dockerfile: Dockerfile
+      target: production
+    container_name: ${COMPOSE_PROJECT_NAME}_campaign_worker
+    restart: unless-stopped
+    networks:
+      - backend-net
+    command:
+      - python
+      - -m
+      - celery
+      - -A
+      - app.worker.celery_app
+      - worker
+      - --loglevel=info
+      - --queues=campaigns,notifications
+      - --concurrency=${CELERY_CONCURRENCY:-4}
+      - --max-tasks-per-child=${CELERY_MAX_TASKS_PER_CHILD:-1000}
+      - --prefetch-multiplier=1
+    secrets:
+      - app_db_password
+      - redis_password
+      - meta_whatsapp_token
+      - telegram_bot_token
+      - wa_unofficial_token
+    environment:
+      SECRET_KEY_FILE: /run/secrets/backend_secret_key
+      ENV: ${BACKEND_ENV:-production}
+      APP_DB_USER: ${APP_DB_USER}
+      APP_DB_HOST: ${APP_DB_HOST:-postgres-app}
+      APP_DB_PORT: ${APP_DB_PORT:-5432}
+      APP_DB_NAME: ${APP_DB_NAME}
+      META_WHATSAPP_PHONE_NUMBER_ID: ${META_WHATSAPP_PHONE_NUMBER_ID}
+      META_WHATSAPP_ACCESS_TOKEN_FILE: /run/secrets/meta_whatsapp_token
+      TELEGRAM_BOT_TOKEN_FILE: /run/secrets/telegram_bot_token
+      WA_UNOFFICIAL_API_TOKEN_FILE: /run/secrets/wa_unofficial_token
+      OTEL_SERVICE_NAME: saas-campaigns-worker
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT}
+      TRACING_ENABLED: ${TRACING_ENABLED:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres-app:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "REDIS_URL=\"redis://:$$(tr -d '\\n' < /run/secrets/redis_password)@redis:6379/0\" celery -A app.worker.celery_app inspect ping -d celery@$$HOSTNAME || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  # ── 8. FRONTEND REACT 19 ─────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ../apps/app
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: https://${API_HOST}
+        VITE_AUTH_URL: https://${AUTH_HOST}
+        VITE_APP_URL: https://${APP_HOST}
+        VITE_KC_REALM: ${KC_REALM:-campaigns}
+        VITE_KC_CLIENT_ID: campaigns-frontend
+    container_name: ${COMPOSE_PROJECT_NAME}_frontend
+    restart: unless-stopped
+    networks:
+      - traefik-public
+    expose:
+      - "3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${COMPOSE_PROJECT_NAME:-saas-campaigns}_traefik-public"
+      # ── Service ──────────────────────────────────────────────────────────
+      - "traefik.http.services.frontend.loadbalancer.server.port=3000"
+      - "traefik.http.services.frontend.loadbalancer.healthcheck.path=/"
+      - "traefik.http.services.frontend.loadbalancer.healthcheck.interval=15s"
+      - "traefik.http.services.frontend.loadbalancer.healthcheck.timeout=5s"
+      - "traefik.http.services.frontend.loadbalancer.passhostheader=true"
+      # ── Router ───────────────────────────────────────────────────────────
+      - "traefik.http.routers.frontend.rule=Host(`${APP_HOST}`)"
+      - "traefik.http.routers.frontend.entrypoints=websecure"
+      - "traefik.http.routers.frontend.tls=true"
+      - "traefik.http.routers.frontend.tls.options=modern@file"
+      - "traefik.http.routers.frontend.middlewares=security-headers@file,spa-compress@file"
+      # ── Auth write paths — dedicated rate-limit, higher priority ─────────
+      - "traefik.http.routers.frontend-auth-login.rule=Host(`${APP_HOST}`) && Path(`/api/auth/login`)"
+      - "traefik.http.routers.frontend-auth-login.entrypoints=websecure"
+      - "traefik.http.routers.frontend-auth-login.tls=true"
+      - "traefik.http.routers.frontend-auth-login.tls.options=modern@file"
+      - "traefik.http.routers.frontend-auth-login.priority=200"
+      - "traefik.http.routers.frontend-auth-login.service=frontend"
+      - "traefik.http.routers.frontend-auth-login.middlewares=rate-limit-auth-login@file"
+      - "traefik.http.routers.frontend-auth-write.rule=Host(`${APP_HOST}`) && (Path(`/api/auth/register`) || Path(`/api/auth/forgot-password`))"
+      - "traefik.http.routers.frontend-auth-write.entrypoints=websecure"
+      - "traefik.http.routers.frontend-auth-write.tls=true"
+      - "traefik.http.routers.frontend-auth-write.tls.options=modern@file"
+      - "traefik.http.routers.frontend-auth-write.priority=200"
+      - "traefik.http.routers.frontend-auth-write.service=frontend"
+      - "traefik.http.routers.frontend-auth-write.middlewares=rate-limit-auth-write@file"

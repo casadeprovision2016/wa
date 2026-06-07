@@ -1,0 +1,43 @@
+# Git
+.git/
+.gitignore
+
+# Environment (secrets!)
+.env
+.env.local
+.env.production
+
+# Node / Bun (giant, not needed in any image)
+node_modules/
+.next/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Docs (not needed at runtime)
+README.md
+AGENTS.md
+docs/
+
+# Docker
+.docker/

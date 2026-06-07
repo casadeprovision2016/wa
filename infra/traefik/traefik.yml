@@ -1,0 +1,159 @@
+# =============================================================================
+# traefik/traefik.yml — Configuração Estática do Traefik v3.17
+# Carregada na inicialização. Alterações requerem restart.
+# =============================================================================
+
+# ── Global ────────────────────────────────────────────────────────────────────
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+# ── API e Dashboard ───────────────────────────────────────────────────────────
+api:
+  dashboard: true
+  insecure: false
+
+# ── Entrypoints ───────────────────────────────────────────────────────────────
+entryPoints:
+  web:
+    address: ":80"
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+    transport:
+      lifeCycle:
+        requestAcceptGraceTimeout: 5s
+        graceTimeOut: 10s
+
+  websecure:
+    address: ":443"
+    http:
+      tls: {}
+      encodedCharacters:
+        allowEncodedSlash: false
+        allowEncodedBackSlash: false
+        allowEncodedNullCharacter: false
+        allowEncodedSemicolon: false
+        allowEncodedPercent: false
+        allowEncodedQuestionMark: false
+        allowEncodedHash: false
+    transport:
+      lifeCycle:
+        requestAcceptGraceTimeout: 5s
+        graceTimeOut: 10s
+
+  metrics:
+    address: ":8080"
+
+# ── Providers ─────────────────────────────────────────────────────────────────
+providers:
+  docker:
+    endpoint: "unix:///var/run/docker.sock"
+    exposedByDefault: false
+    watch: true
+
+  file:
+    directory: /etc/traefik/config.d
+    watch: true
+
+# ── Certificados TLS (Let's Encrypt / ACME) ───────────────────────────────────
+# Dev local: mantenha comentado. LE não emite para localhost.
+# Produção: descomente, defina TRAEFIK_ACME_EMAIL no .env com email válido.
+#certificatesResolvers:
+#  letsencrypt:
+#    acme:
+#      email: ${TRAEFIK_ACME_EMAIL}
+#      storage: /acme/acme.json
+#      httpChallenge:
+#        entryPoint: web
+#      preferredChain: "ISRG Root X1"
+#  letsencrypt-staging:
+#    acme:
+#      email: ${TRAEFIK_ACME_EMAIL}
+#      storage: /acme/acme-staging.json
+#      caServer: "https://acme-staging-v02.api.letsencrypt.org/directory"
+#      httpChallenge:
+#        entryPoint: web
+
+# ── TLS Options (default) ─────────────────────────────────────────────────────
+tls:
+  options:
+    modern:
+      minVersion: VersionTLS13
+      sniStrict: true
+    intermediate:
+      minVersion: VersionTLS12
+      cipherSuites:
+        - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+        - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+        - TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+        - TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+
+# ── Logs ──────────────────────────────────────────────────────────────────────
+log:
+  level: INFO
+  format: json
+
+accessLog:
+  format: json
+  bufferingSize: 100
+  filters:
+    statusCodes:
+      - "200-299"
+      - "300-399"
+      - "400-499"
+      - "500-599"
+    retryAttempts: true
+  fields:
+    defaultMode: keep
+    names:
+      ClientUsername: drop
+      upstreamAddr: drop
+      upstreamPort: drop
+      RequestPort: drop
+    headers:
+      defaultMode: drop
+      names:
+        User-Agent: keep
+        X-Forwarded-For: keep
+        X-Real-Ip: keep
+        Authorization: drop
+        Cookie: drop
+        Set-Cookie: drop
+
+# ── Ping (healthcheck interno) ────────────────────────────────────────────────
+ping:
+  entryPoint: metrics
+
+# ── Metrics (Prometheus) ──────────────────────────────────────────────────────
+metrics:
+  prometheus:
+    addEntryPointsLabels: true
+    addServicesLabels: true
+    addRoutersLabels: true
+    entryPoint: metrics
+    manualRouting: false
+    buckets:
+      - 0.05
+      - 0.1
+      - 0.2
+      - 0.5
+      - 1.0
+      - 2.0
+      - 5.0
+
+# ── Tracing (OpenTelemetry) ───────────────────────────────────────────────────
+# Descomente para habilitar tracing distribuído.
+#tracing:
+#  otlp:
+#    grpc:
+#      endpoint: ${TRACING_ENDPOINT:-otel-collector:4317}
+#    insecure: true
+#    #  zipkin:
+#    #    httpEndpoint: http://zipkin:9411/api/v2/spans
+#    #    sampleRate: 0.1
